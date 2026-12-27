@@ -25,6 +25,18 @@
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-store
 
+/anniversary
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-store
+
+/anniversary/*
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-store
+
+/anniversary.html
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-store
+
 /api/*
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-store

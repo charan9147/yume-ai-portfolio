@@ -12,6 +12,9 @@ dev-frame.html
 .wrangler/
 .dev.vars
 
+# Local Anniversary Quiz room store (dev realtime server)
+.data/
+
 # Secrets
 .env
 .env.*
