@@ -1,3 +1,5 @@
-# Client-side routes served by the single-page app.
-/anniversary     /anniversary.html    200
+# Client-side routes served by the standalone anniversary app.
+# `/anniversary` is served natively from anniversary.html (Pages pretty URLs);
+# rewriting it to /anniversary.html would bounce back to /anniversary in a loop.
+# Only deep links below /anniversary/ need the SPA fallback.
 /anniversary/*   /anniversary.html    200
