@@ -19,6 +19,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import * as engine from '../shared/love-engine.js';
@@ -47,16 +48,22 @@ function parseJson(raw) {
 }
 
 /**
- * @param {{ port?: number, host?: string, dataFile?: string, quiet?: boolean }} [options]
+ * @param {{ port?: number, host?: string, dataFile?: string, quiet?: boolean, adminKey?: string }} [options]
  */
 export async function startRealtimeServer(options = {}) {
   const port = Number(options.port ?? process.env.LOVE_REALTIME_PORT ?? 8791);
   const host = options.host ?? '127.0.0.1';
   const dataFile = options.dataFile ?? process.env.LOVE_DATA_FILE ?? DEFAULT_DATA_FILE;
   const quiet = options.quiet ?? false;
+  const usingDefaultAdminKey = !(options.adminKey ?? process.env.LOVE_ADMIN_KEY);
+  const adminKey = String(options.adminKey ?? process.env.LOVE_ADMIN_KEY ?? 'love-admin-local');
 
   /** @type {Record<string, any>} */
   let rooms = {};
+  /** Rooms removed from the admin view until they change again. code -> updatedAt */
+  const hiddenUntil = new Map();
+  /** Revealed round history for the admin view. `${code}:${round}` -> entry */
+  const scoreHistory = new Map();
   /** @type {Map<string, Map<WebSocket, { role: string | null, alive: boolean, code: string }>>} */
   const clients = new Map();
 
@@ -272,6 +279,7 @@ export async function startRealtimeServer(options = {}) {
       return;
     }
     if (result.changed) {
+      hiddenUntil.delete(code);
       scheduleSave();
       send(ws, { type: 'ack', actionId, event: result.event || null });
       broadcast(code);
@@ -280,12 +288,86 @@ export async function startRealtimeServer(options = {}) {
     }
   };
 
+  // ---------- admin API helpers ----------
+  const safeEqual = (a, b) => {
+    const ab = Buffer.from(String(a ?? ''), 'utf8');
+    const bb = Buffer.from(String(b ?? ''), 'utf8');
+    if (!ab.length || ab.length !== bb.length) return false;
+    try {
+      return timingSafeEqual(ab, bb);
+    } catch {
+      return false;
+    }
+  };
+
+  const adminAuthorized = (req) => {
+    const header = String(req.headers.authorization || '');
+    const bearer = header.toLowerCase().startsWith('bearer ') ? header.slice(7).trim() : '';
+    const direct = String(req.headers['x-admin-key'] || '').trim();
+    const given = bearer || direct;
+    return !!given && safeEqual(given, adminKey);
+  };
+
+  const buildAdminPayload = () => {
+    const now = Date.now();
+    const roomList = [];
+    const visibleCodes = new Set();
+    for (const room of Object.values(rooms)) {
+      if (!engine.isRoomShape(room) || engine.isRoomStale(room, now)) continue;
+      if (hiddenUntil.get(room.code) === room.updatedAt) continue;
+      visibleCodes.add(room.code);
+      const summary = engine.roomSummary(room);
+      roomList.push(summary);
+      const entry = engine.scoreEntry(summary);
+      if (entry) scoreHistory.set(`${room.code}:${entry.round}`, entry);
+    }
+    const scores = [];
+    for (const entry of scoreHistory.values()) {
+      if (visibleCodes.has(entry.code)) scores.push(entry);
+    }
+    roomList.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    scores.sort((a, b) => (b.revealedAt || 0) - (a.revealedAt || 0));
+    return { ok: true, serverNow: now, rooms: roomList, scores };
+  };
+
   // ---------- HTTP + WebSocket ----------
   const server = http.createServer((req, res) => {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     if (url.pathname === '/health') {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       res.end(JSON.stringify({ ok: true, service: 'love-realtime', rooms: Object.keys(rooms).length }));
+      return;
+    }
+    if (url.pathname === '/api/love/admin/rooms') {
+      const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
+      if (!adminAuthorized(req)) {
+        res.writeHead(401, headers);
+        res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
+        return;
+      }
+      if (req.method === 'GET') {
+        res.writeHead(200, headers);
+        res.end(JSON.stringify(buildAdminPayload()));
+        return;
+      }
+      if (req.method === 'DELETE') {
+        const code = engine.normalizeCode(url.searchParams.get('code') || '');
+        if (!engine.isValidCode(code)) {
+          res.writeHead(400, headers);
+          res.end(JSON.stringify({ ok: false, error: 'bad-code' }));
+          return;
+        }
+        const room = rooms[code];
+        if (room) hiddenUntil.set(code, room.updatedAt);
+        for (const key of [...scoreHistory.keys()]) {
+          if (key.startsWith(`${code}:`)) scoreHistory.delete(key);
+        }
+        res.writeHead(200, headers);
+        res.end(JSON.stringify({ ok: true, code }));
+        return;
+      }
+      res.writeHead(405, headers);
+      res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
       return;
     }
     res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
@@ -410,6 +492,9 @@ export async function startRealtimeServer(options = {}) {
     const address = server.address();
     const actualPort = typeof address === 'object' && address ? address.port : port;
     console.log(`[love-realtime] listening on ws://${host}:${actualPort}/api/love/ws  ·  data: ${path.relative(process.cwd(), dataFile)}`);
+    console.log(
+      `[love-realtime] admin API: /api/love/admin/rooms${usingDefaultAdminKey ? '  ·  dev key: love-admin-local' : '  ·  key from LOVE_ADMIN_KEY'}`
+    );
   }
 
   const close = async () => {

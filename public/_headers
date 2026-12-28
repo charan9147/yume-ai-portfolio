@@ -37,6 +37,14 @@
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-store
 
+/love-admin
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-store
+
+/love-admin.html
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-store
+
 /api/*
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-store

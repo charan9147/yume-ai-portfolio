@@ -458,6 +458,76 @@ export function applyAction(state, role, message, now = Date.now(), rng = Math.r
 }
 
 /**
+ * Admin-facing summary of a room. Contains only public, token-free fields and
+ * withholds the score until both partners have revealed it — the same privacy
+ * boundary the players see.
+ */
+export function roomSummary(state) {
+  const revealed = REVEALED_PHASES.has(state.phase) && state.result != null;
+  const completed = Array.isArray(state.completedActivities) ? state.completedActivities.length : 0;
+  return {
+    code: state.code,
+    phase: state.phase,
+    round: state.round,
+    p1: state.participants?.p1?.name ?? null,
+    p2: state.participants?.p2?.name ?? null,
+    joined: !!state.participants?.p2,
+    createdAt: state.createdAt ?? null,
+    updatedAt: state.updatedAt ?? null,
+    revealed,
+    score: revealed ? state.result.score : null,
+    matchedCount: revealed ? state.result.matchedCount : null,
+    tier: revealed ? state.result.tier : null,
+    matches:
+      revealed && Array.isArray(state.result.matches)
+        ? state.result.matches.map((m) => !!m.match)
+        : null,
+    revealedAt: revealed ? state.revealedAt ?? null : null,
+    progress: {
+      p1: state.progress?.p1 ?? 0,
+      p2: state.progress?.p2 ?? 0,
+    },
+    submitted: {
+      p1: !!state.submittedAt?.p1,
+      p2: !!state.submittedAt?.p2,
+    },
+    revealClicks: {
+      p1: !!state.revealClicks?.p1,
+      p2: !!state.revealClicks?.p2,
+    },
+    cakeCut: !!state.cakeCut,
+    cakeCutAt: state.cakeCutAt ?? null,
+    activitiesDone: completed,
+    activityDone: {
+      p1: !!state.activityDone?.p1,
+      p2: !!state.activityDone?.p2,
+    },
+    finaleAt: state.finaleAt ?? null,
+  };
+}
+
+/** Build one leaderboard/score-history row from a room summary (or null if not revealed). */
+export function scoreEntry(summary) {
+  if (!summary || !summary.revealed || summary.score == null) return null;
+  return {
+    code: summary.code,
+    round: summary.round,
+    p1: summary.p1,
+    p2: summary.p2,
+    score: summary.score,
+    matchedCount: summary.matchedCount,
+    tier: summary.tier,
+    matches: summary.matches,
+    revealedAt: summary.revealedAt,
+    cakeCut: !!summary.cakeCut,
+    cakeCutAt: summary.cakeCutAt ?? null,
+    activitiesDone: summary.activitiesDone ?? 0,
+    finaleAt: summary.finaleAt ?? null,
+    updatedAt: summary.updatedAt ?? null,
+  };
+}
+
+/**
  * Everything the browser is allowed to know. Answers and the computed result
  * are withheld until the phase is revealed — which only happens after BOTH
  * partners press the reveal button.

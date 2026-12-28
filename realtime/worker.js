@@ -10,6 +10,13 @@
  * Deploy:  cd realtime && npx wrangler deploy
  * Bind:    Pages project → Settings → Bindings → Durable Object
  *          variable LOVE_ROOMS → Worker `yume-love-rooms` → class `LoveRoom`
+ *          variable LOVE_ADMIN → Worker `yume-love-rooms` → class `LoveAdmin`
+ *          env secret LOVE_ADMIN_KEY (shared with the admin Pages Function)
+ *
+ * LoveAdmin is a single global Durable Object (`idFromName('global')`) that
+ * mirrors a safe, token-free summary of every room plus one row per revealed
+ * round, so the protected `/love-admin` portal can list everyone's scores
+ * without scanning room objects.
  */
 
 import * as engine from '../shared/love-engine.js';
@@ -152,6 +159,25 @@ export class LoveRoom {
     await this.ctx.storage.put('room', room);
   }
 
+  /**
+   * Mirror a public summary of the room to the global admin index. Best effort:
+   * an admin-index hiccup must never break a couple's game.
+   */
+  async syncAdmin(room) {
+    const admin = this.env.ADMIN;
+    if (!admin || typeof admin.idFromName !== 'function') return;
+    try {
+      const stub = admin.get(admin.idFromName('global'));
+      await stub.fetch('https://love-admin.internal/upsert', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(engine.roomSummary(room)),
+      });
+    } catch {
+      // ignore — the next state change will try again
+    }
+  }
+
   // ---------- sockets ----------
 
   authedSockets() {
@@ -262,6 +288,7 @@ export class LoveRoom {
       await this.saveRoom(room);
       safeSend(ws, { type: 'ack', actionId, event: result.event || null });
       await this.broadcast();
+      await this.syncAdmin(room);
     } else {
       safeSend(ws, { type: 'ack', actionId, event: null });
     }
@@ -294,6 +321,7 @@ export class LoveRoom {
         serverNow: Date.now(),
       });
       await this.broadcast();
+      await this.syncAdmin(room);
       return;
     }
 
@@ -319,6 +347,7 @@ export class LoveRoom {
         serverNow: Date.now(),
       });
       await this.broadcast();
+      await this.syncAdmin(room);
       return;
     }
 
@@ -342,5 +371,124 @@ export class LoveRoom {
     }
 
     this.sendFatal(ws, 'BAD_MODE', 'Unknown hello mode.');
+  }
+}
+
+/**
+ * Global admin index. One instance (`global`) stores the latest safe summary of
+ * every room and one row per revealed round. Only reachable through the
+ * Pages Function `/api/love/admin/rooms`, which checks `LOVE_ADMIN_KEY`.
+ */
+export class LoveAdmin {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    const sql = ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS rooms (
+      code TEXT PRIMARY KEY,
+      updated_at INTEGER NOT NULL,
+      revealed_at INTEGER,
+      phase TEXT,
+      data TEXT NOT NULL
+    )`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS scores (
+      code TEXT NOT NULL,
+      round_no INTEGER NOT NULL,
+      revealed_at INTEGER NOT NULL,
+      score INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      PRIMARY KEY (code, round_no)
+    )`);
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    try {
+      if (url.pathname === '/upsert' && request.method === 'POST') {
+        const body = await request.json();
+        return this.upsert(body);
+      }
+      if (url.pathname === '/list' && request.method === 'GET') {
+        return this.list();
+      }
+      if (url.pathname === '/delete' && request.method === 'POST') {
+        const body = await request.json();
+        return this.remove(body);
+      }
+    } catch {
+      return json({ ok: false, error: 'admin-storage-error' }, 500);
+    }
+    return json({ ok: false, error: 'not-found' }, 404);
+  }
+
+  upsert(body) {
+    if (!body || typeof body !== 'object' || !/^[A-Z0-9]{6}$/.test(String(body.code || ''))) {
+      return json({ ok: false, error: 'bad-summary' }, 400);
+    }
+    const s = body;
+    const sql = this.ctx.storage.sql;
+    const updatedAt = Number(s.updatedAt) || Date.now();
+    sql.exec(
+      `INSERT INTO rooms (code, updated_at, revealed_at, phase, data) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(code) DO UPDATE SET
+         updated_at = excluded.updated_at,
+         revealed_at = excluded.revealed_at,
+         phase = excluded.phase,
+         data = excluded.data`,
+      String(s.code),
+      updatedAt,
+      s.revealedAt != null ? Number(s.revealedAt) : null,
+      String(s.phase || ''),
+      JSON.stringify(s)
+    );
+    const entry = engine.scoreEntry(s);
+    if (entry) {
+      sql.exec(
+        `INSERT INTO scores (code, round_no, revealed_at, score, data) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(code, round_no) DO UPDATE SET
+           revealed_at = excluded.revealed_at,
+           score = excluded.score,
+           data = excluded.data`,
+        String(entry.code),
+        Number(entry.round) || 1,
+        Number(entry.revealedAt) || updatedAt,
+        Number(entry.score) || 0,
+        JSON.stringify(entry)
+      );
+    }
+    return json({ ok: true });
+  }
+
+  list() {
+    const sql = this.ctx.storage.sql;
+    const rooms = [];
+    for (const row of sql.exec('SELECT data FROM rooms ORDER BY updated_at DESC LIMIT 500').toArray()) {
+      try {
+        rooms.push(JSON.parse(row.data));
+      } catch {
+        // skip malformed row
+      }
+    }
+    const scores = [];
+    for (const row of sql.exec('SELECT data FROM scores ORDER BY revealed_at DESC LIMIT 500').toArray()) {
+      try {
+        scores.push(JSON.parse(row.data));
+      } catch {
+        // skip malformed row
+      }
+    }
+    return json({ ok: true, serverNow: Date.now(), rooms, scores });
+  }
+
+  remove(body) {
+    const code = String(body && body.code ? body.code : '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 6);
+    if (!/^[A-Z0-9]{6}$/.test(code)) return json({ ok: false, error: 'bad-code' }, 400);
+    const sql = this.ctx.storage.sql;
+    sql.exec('DELETE FROM rooms WHERE code = ?', code);
+    sql.exec('DELETE FROM scores WHERE code = ?', code);
+    return json({ ok: true, code });
   }
 }

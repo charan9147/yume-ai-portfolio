@@ -54,11 +54,12 @@ function loveRealtime(): Plugin {
 }
 
 /**
- * Serves the standalone anniversary site at the clean URL `/anniversary`
- * without touching the portfolio's routes. On Cloudflare Pages the same rewrite
- * comes from `public/_redirects`.
+ * Serves the standalone anniversary site at `/anniversary` and its protected
+ * admin dashboard at `/love-admin` without touching the portfolio's routes. On
+ * Cloudflare Pages the same clean URLs come from Pages pretty URLs
+ * (`anniversary.html`, `love-admin.html`).
  */
-function anniversaryRoutes(): Plugin {
+function loveRoutes(): Plugin {
   const rewrite = (req: { url?: string }, _res: unknown, next: () => void) => {
     const raw = req.url || '/';
     const queryIndex = raw.indexOf('?');
@@ -66,12 +67,14 @@ function anniversaryRoutes(): Plugin {
     const search = queryIndex >= 0 ? raw.slice(queryIndex) : '';
     if (pathname === '/anniversary' || pathname === '/anniversary/') {
       req.url = `/anniversary.html${search}`;
+    } else if (pathname === '/love-admin' || pathname === '/love-admin/') {
+      req.url = `/love-admin.html${search}`;
     }
     next();
   };
 
   return {
-    name: 'anniversary-routes',
+    name: 'love-routes',
     configureServer(server) {
       server.middlewares.use(rewrite);
     },
@@ -87,10 +90,14 @@ const loveProxy = {
     ws: true,
     changeOrigin: false,
   },
+  '/api/love/admin': {
+    target: REALTIME_TARGET,
+    changeOrigin: false,
+  },
 };
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), anniversaryRoutes(), loveRealtime()],
+  plugins: [react(), tailwindcss(), loveRoutes(), loveRealtime()],
   build: {
     outDir: 'dist',
     target: 'es2020',
@@ -101,6 +108,7 @@ export default defineConfig({
       input: {
         main: entryPath('index.html'),
         anniversary: entryPath('anniversary.html'),
+        admin: entryPath('love-admin.html'),
       },
     },
   },

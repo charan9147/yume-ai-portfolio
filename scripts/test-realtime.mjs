@@ -15,8 +15,21 @@ import { QUESTIONS, ACTIVITIES } from '../shared/love-data.js';
 import { generateRoomCode, normalizeCode, isValidCode, cleanName } from '../shared/love-engine.js';
 
 const dataFile = path.join(os.tmpdir(), `love-rooms-test-${process.pid}-${Date.now()}.json`);
+const ADMIN_KEY = 'test-admin-key-123';
 let server;
 let passed = 0;
+
+async function admin(method, path = '/api/love/admin/rooms', key = ADMIN_KEY) {
+  const headers = {};
+  if (key) headers.authorization = `Bearer ${key}`;
+  const res = await fetch(`http://127.0.0.1:${server.port}${path}`, { method, headers });
+  const body = await res.json().catch(() => null);
+  return { status: res.status, body };
+}
+
+function adminRoomFrom(payload, code) {
+  return payload && payload.rooms ? payload.rooms.find((room) => room.code === code) : undefined;
+}
 
 function ok(condition, label) {
   assert.ok(condition, label);
@@ -154,8 +167,24 @@ async function main() {
   ok(normalizeCode(' ab-cd ef ') === 'ABCDEF', 'room codes normalize input');
   ok(cleanName('   ') === 'Partner', 'empty names fall back safely');
 
-  server = await startRealtimeServer({ port: 0, dataFile, quiet: true });
+  server = await startRealtimeServer({ port: 0, dataFile, quiet: true, adminKey: ADMIN_KEY });
   const base = () => `ws://127.0.0.1:${server.port}/api/love/ws`;
+
+  // ---------- admin API auth + empty state ----------
+  console.log('Admin API');
+  let adminRes = await admin('GET', '/api/love/admin/rooms', '');
+  ok(adminRes.status === 401, 'admin API rejects a missing key');
+  adminRes = await admin('GET', '/api/love/admin/rooms', 'wrong-key');
+  ok(adminRes.status === 401, 'admin API rejects a wrong key');
+  const xKeyRes = await fetch(`http://127.0.0.1:${server.port}/api/love/admin/rooms`, {
+    headers: { 'x-admin-key': ADMIN_KEY },
+  });
+  ok(xKeyRes.status === 200, 'admin API accepts the x-admin-key header');
+  adminRes = await admin('GET');
+  ok(
+    adminRes.status === 200 && adminRes.body?.ok === true && adminRes.body.rooms.length === 0 && adminRes.body.scores.length === 0,
+    'admin API starts empty with the right key'
+  );
 
   async function createRoomClient(name) {
     const client = new TestClient(base());
@@ -192,6 +221,14 @@ async function main() {
   ok(isValidCode(p1.code), 'private room code generated');
   ok(p1.state.phase === 'lobby' && p1.state.names.p1 === 'Aarav', 'lobby state has creator name');
 
+  adminRes = await admin('GET');
+  let adminRoom = adminRoomFrom(adminRes.body, p1.code);
+  ok(
+    adminRoom && adminRoom.p1 === 'Aarav' && adminRoom.p2 === null && adminRoom.revealed === false && adminRoom.score === null,
+    'admin sees the created room without a score yet'
+  );
+  ok(!JSON.stringify(adminRes.body).includes(p1.token), 'admin payload never includes private resume tokens');
+
   let res = await p1.action('start_quiz');
   ok(!res.ok && res.code === 'PARTNER_MISSING', 'quiz cannot start before partner joins');
 
@@ -205,6 +242,10 @@ async function main() {
   ok(p2msg.type === 'welcome' && p2.role === 'p2', 'Partner 2 joins with the room code');
   const joinedState = await waitForState(p1, (s) => s.names.p2 === 'Meera', 'p1 sees p2 join');
   ok(joinedState.lastEvent.kind === 'partner_joined', 'Partner 1 is notified in real time');
+
+  adminRes = await admin('GET');
+  adminRoom = adminRoomFrom(adminRes.body, p1.code);
+  ok(adminRoom && adminRoom.p2 === 'Meera' && adminRoom.joined === true, 'admin summary updates when Partner 2 joins');
 
   {
     const { client: third, msg } = await joinRoomClient(p1.code, 'Third wheel');
@@ -246,6 +287,19 @@ async function main() {
   ok(ready1.phase === 'reveal_ready' && ready1.result === null, 'both submitted → reveal gate, score still hidden');
   ok(ready1.lastEvent.kind === 'both_submitted', 'both-submitted event broadcast');
 
+  adminRes = await admin('GET');
+  adminRoom = adminRoomFrom(adminRes.body, p1.code);
+  ok(
+    adminRoom &&
+      adminRoom.phase === 'reveal_ready' &&
+      adminRoom.revealed === false &&
+      adminRoom.score === null &&
+      adminRoom.submitted.p1 === true &&
+      adminRoom.submitted.p2 === true &&
+      adminRes.body.scores.length === 0,
+    'admin score stays hidden until both partners reveal'
+  );
+
   // ---------- joint reveal ----------
   console.log('Joint reveal');
   res = await p1.action('reveal_click');
@@ -263,6 +317,25 @@ async function main() {
   ok(revealedP1.result.matches.length === 10, 'all ten answers compared');
   const revealedP2 = await waitForState(p2, (s) => s.phase === 'revealed', 'p2 sees result');
   ok(revealedP2.result.score === 60, 'both partners get the same real score');
+
+  adminRes = await admin('GET');
+  adminRoom = adminRoomFrom(adminRes.body, p1.code);
+  let adminScore = adminRes.body.scores.find((row) => row.code === p1.code && row.round === 1);
+  ok(
+    adminRoom &&
+      adminRoom.revealed === true &&
+      adminRoom.score === 60 &&
+      adminRoom.matchedCount === 6 &&
+      adminRoom.tier === 'anniversary' &&
+      Array.isArray(adminRoom.matches) &&
+      adminRoom.matches.length === 10 &&
+      adminRoom.matches.filter(Boolean).length === 6,
+    'admin sees the real revealed score, tier and per-question matches'
+  );
+  ok(
+    adminScore && adminScore.score === 60 && adminScore.p1 === 'Aarav' && adminScore.p2 === 'Meera' && adminScore.round === 1,
+    'revealed round is recorded in the admin score history'
+  );
 
   // ---------- celebration ----------
   console.log('Celebration + joint cake cut');
@@ -339,6 +412,22 @@ async function main() {
   const finaleP2 = await waitForState(p2, (s) => s.phase === 'finale', 'p2 enters finale');
   ok(finaleP2.lastEvent.kind === 'finale', 'both partners reach the finale in real time');
 
+  adminRes = await admin('GET');
+  adminRoom = adminRoomFrom(adminRes.body, p1.code);
+  adminScore = adminRes.body.scores.find((row) => row.code === p1.code && row.round === 1);
+  ok(
+    adminRoom &&
+      adminRoom.phase === 'finale' &&
+      adminRoom.cakeCut === true &&
+      adminRoom.activitiesDone >= 1 &&
+      !!adminRoom.finaleAt,
+    'admin room summary tracks cake cut, challenges and finale'
+  );
+  ok(
+    adminScore && adminScore.cakeCut === true && adminScore.finaleAt === adminRoom.finaleAt,
+    'admin score history row updates with the finale stage'
+  );
+
   // ---------- celebrate again + replay ----------
   console.log('Celebrate again + replay');
   res = await p2.action('celebrate_again');
@@ -365,6 +454,15 @@ async function main() {
   const restarted = await waitForState(p1, (s) => s.phase === 'quiz' && s.round === 2, 'p1 back in quiz');
   ok(restarted.progress.p1 === 0 && restarted.result === null && restarted.cakeCut === false, 'quiz restart clears round data and hides results');
   ok(restarted.answers === undefined, 'answers are never part of public state');
+
+  adminRes = await admin('GET');
+  adminRoom = adminRoomFrom(adminRes.body, p1.code);
+  ok(
+    adminRoom && adminRoom.round === 2 && adminRoom.revealed === false && adminRoom.score === null,
+    'admin hides the score for a replay round until it is revealed again'
+  );
+  const historyRow = adminRes.body.scores.find((row) => row.code === p1.code && row.round === 1);
+  ok(historyRow && historyRow.score === 60, 'admin keeps the previous revealed round in score history after a replay');
 
   // ---------- refresh / reconnect / persistence ----------
   console.log('Refresh + reconnect + persistence');
@@ -400,7 +498,7 @@ async function main() {
   p2.close();
   await sleep(80);
   await server.close();
-  server = await startRealtimeServer({ port: 0, dataFile, quiet: true });
+  server = await startRealtimeServer({ port: 0, dataFile, quiet: true, adminKey: ADMIN_KEY });
   ok(!!server.rooms[p1.code], 'room persisted to disk and reloaded after server restart');
 
   // ---------- below-60 gating ----------
@@ -429,6 +527,26 @@ async function main() {
   ok(res.ok, 'low scorers can replay the quiz together');
   res = await q2.action('start_quiz');
   ok(!res.ok, 'start_quiz is not accepted once the round restarted');
+
+  // ---------- admin delete ----------
+  adminRes = await admin('DELETE', `/api/love/admin/rooms?code=${q1.code}`, '');
+  ok(adminRes.status === 401, 'admin delete requires the key');
+  adminRes = await admin('GET');
+  adminRoom = adminRoomFrom(adminRes.body, q1.code);
+  ok(
+    adminRoom && adminRoom.round === 2 && adminRoom.revealed === false && adminRoom.score === null,
+    'admin shows the replayed low-score room with the new round hidden'
+  );
+  adminRes = await admin('DELETE', `/api/love/admin/rooms?code=${q1.code}`);
+  ok(adminRes.status === 200 && adminRes.body?.ok === true, 'admin can remove a room from the dashboard');
+  adminRes = await admin('GET');
+  ok(
+    !adminRes.body.rooms.some((room) => room.code === q1.code) &&
+      !adminRes.body.scores.some((row) => row.code === q1.code),
+    'removed room disappears from admin rooms and scores'
+  );
+  adminRes = await admin('DELETE', '/api/love/admin/rooms?code=BAD');
+  ok(adminRes.status === 400, 'admin delete validates the room code');
 
   q1.close();
   q2.close();

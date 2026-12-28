@@ -6,6 +6,7 @@ export interface RealtimeServerOptions {
   host?: string;
   dataFile?: string;
   quiet?: boolean;
+  adminKey?: string;
 }
 
 export interface RealtimeServerInstance {
