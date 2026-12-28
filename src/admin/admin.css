@@ -787,12 +787,13 @@ body.ad-body a {
 }
 
 .ad-stat-value {
-  font-family: var(--ad-serif);
-  font-size: clamp(34px, 3.4vw, 44px);
-  font-weight: 600;
-  line-height: 0.95;
-  letter-spacing: -0.02em;
+  font-family: var(--ad-sans);
+  font-size: clamp(30px, 3vw, 38px);
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.035em;
   color: #45101e;
+  font-variant-numeric: lining-nums;
 }
 
 .ad-stat-value small {

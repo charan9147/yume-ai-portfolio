@@ -37,7 +37,7 @@ npm run preview # serve the built output locally
 | `npm run typecheck` | `tsc --noEmit` on its own |
 
 `dist/` is generated and gitignored — never commit it. The `dev-frame.html`
-responsive harness (see §9) is also gitignored and never ships.
+responsive harness (see §10) is also gitignored and never ships.
 
 ---
 
@@ -344,7 +344,65 @@ you would bill on.
 
 ---
 
-## 8. Maintenance
+## 8. The 2nd Anniversary Couple Quiz + admin portal
+
+Two extra routes ship in the same build, separate from the portfolio:
+
+| Route | What it is |
+|---|---|
+| `/anniversary` | The private two-player quiz (`src/anniversary/*`, `shared/love-*.js`) |
+| `/love-admin` | Protected admin dashboard (`src/admin/*`, `love-admin.html`) |
+
+### How the quiz stays honest
+
+- `shared/love-engine.js` is the single deterministic state machine used by both
+  the local Node realtime server (`server/realtime.mjs`) and the Cloudflare
+  Durable Object (`realtime/worker.js`). Every rule (host-only start, one
+  submission per partner, joint reveal, joint cake cut, 60% surprise gate, at
+  least one challenge before the finale) is enforced server-side.
+- Production: `/api/love/ws` (`functions/api/love/ws.js`) routes to the
+  `LoveRoom` Durable Object (`LOVE_ROOMS` binding in the `yume-love-rooms`
+  Worker). Rooms persist in Durable Object storage for 30 days.
+- Local: `npm run dev` starts `server/realtime.mjs` and Vite proxies
+  `/api/love/ws` + `/api/love/admin` to it. Rooms persist in
+  `.data/love-rooms.json` (gitignored).
+
+### Admin dashboard (`/love-admin`)
+
+- Shows every room, both names, score %, matched answers, tier, current stage,
+  room code and reveal time. Scores stay hidden in both the player UI and the
+  portal until both partners press reveal together. Auto-refreshes every 5 s
+  while the tab is visible; supports search, sort, stage filter, CSV export, a
+  detail modal and "Remove from dashboard".
+- Production data flow: `LoveRoom` mirrors a token-free `roomSummary(room)` into
+  the global `LoveAdmin` Durable Object (`ADMIN` binding inside
+  `realtime/wrangler.toml`), which stores `rooms` + one `scores` row per
+  revealed round in SQLite. `functions/api/love/admin/rooms.js` checks
+  `LOVE_ADMIN_KEY` and proxies `GET`/`DELETE` to it.
+- The key is entered on the login screen, kept only in `sessionStorage`
+  (`love.admin.key`) and never bundled. Local dev default key:
+  `love-admin-local` (override with `LOVE_ADMIN_KEY`).
+
+### Deploying the realtime worker + bindings
+
+```powershell
+cd realtime
+npx wrangler deploy        # applies migration v2, creates LoveAdmin
+```
+
+Then on the Pages project (both production and preview):
+
+| Binding / secret | Value |
+|---|---|
+| Durable Object `LOVE_ROOMS` | Worker `yume-love-rooms`, class `LoveRoom` |
+| Durable Object `LOVE_ADMIN` | Worker `yume-love-rooms`, class `LoveAdmin` |
+| Secret `LOVE_ADMIN_KEY` | long random string (the admin portal login key) |
+
+`npm run test:realtime` runs the protocol + admin API integration checks.
+
+---
+
+## 9. Maintenance
 
 Two GitHub Actions workflows are included:
 
@@ -368,7 +426,7 @@ the dashboard → close the weekly issue.
 
 ---
 
-## 9. How it is built
+## 10. How it is built
 
 - **React 19 + TypeScript**, bundled by **Vite**, styled with **Tailwind v4**
   (theme tokens live in `src/index.css`).
@@ -393,7 +451,7 @@ gitignored and excluded from the production build.
 
 ---
 
-## 10. Browser support
+## 11. Browser support
 
 Chrome, Edge, Firefox and Safari (recent versions). `backdrop-filter`, CSS
 `aspect-ratio`, ES modules and `Intl` are required for the full effect; older

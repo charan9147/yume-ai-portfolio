@@ -716,7 +716,8 @@ function DetailModal({
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    closeRef.current?.focus();
+    // preventScroll keeps the modal pinned to the top instead of jumping to the Close button.
+    closeRef.current?.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !removing) onClose();
     };
